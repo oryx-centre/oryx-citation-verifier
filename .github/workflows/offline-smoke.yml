@@ -1,0 +1,52 @@
+name: Offline citation smoke tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check supplied sources and missing evidence
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          import tempfile
+          from pathlib import Path
+
+          from oryx_ai import verify
+
+          assert verify("[S1] [S0] [S2]", 1)["invalid_markers"] == [0, 2]
+          assert verify("[S1]", 1)["invalid_markers"] == []
+          env = {k: v for k, v in os.environ.items() if not k.startswith("ORYX_LLM_")}
+          with tempfile.TemporaryDirectory() as tmp:
+              folder = Path(tmp)
+              fixture = folder / "sources.json"
+              out = folder / "audit.md"
+              cmd = [sys.executable, "oryx_ai.py", "--question", "Synthetic test only",
+                     "--sources-json", str(fixture), "--out", str(out)]
+              fixture.write_text("[]", encoding="utf-8")
+              empty = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=20)
+              assert empty.returncode == 2, (empty.stdout, empty.stderr)
+              assert not out.exists()
+              fixture.write_text(json.dumps([{"title": "Synthetic fixture, not research",
+                 "authors": "Test", "year": 2026, "url": "https://example.invalid/",
+                 "abstract": "Synthetic placeholder."}]), encoding="utf-8")
+              full = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=20)
+              assert full.returncode == 0, (full.stdout, full.stderr)
+              report = out.read_text(encoding="utf-8")
+              assert "Invalid citation markers: none" in report
+              assert "Human review: REQUIRED" in report
+              assert "Generated claims: 0" in report
+          PY
